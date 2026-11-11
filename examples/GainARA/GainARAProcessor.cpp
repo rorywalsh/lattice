@@ -148,6 +148,8 @@ GainARAProcessor::~GainARAProcessor()
 
 void GainARAProcessor::process(float** inputs, float** outputs, std::size_t blockSize)
 {
+    // Demo purposes only, not realtime safe! 
+    // Should be called from a serialized timer/worker thread instead.
     flushAraEvents();
 
     const auto channels = getChannelConfig().getTotalNumInputChannels();
