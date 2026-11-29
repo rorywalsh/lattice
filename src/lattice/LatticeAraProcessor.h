@@ -34,6 +34,7 @@
 
 #include "LatticeProcessor.h"
 
+#include <algorithm>
 #include <atomic>
 #include <deque>
 #include <mutex>
@@ -70,6 +71,15 @@ namespace detail {
 template<typename Derived>
 inline thread_local AraProcessor<Derived>* currentBinding = nullptr;
 
+// Serialises registration, unregistration and the controller's own destruction, so a processor
+// cannot be removed from a controller that is already gone (or the reverse). Lock order is always
+// this mutex, then a controller's controllerMutex.
+inline std::mutex& araRegistryMutex()
+{
+    static std::mutex mutex;
+    return mutex;
+}
+
 // ---------------------------------------------------------------------------
 // LatticeDocumentController<Derived>
 //
@@ -90,6 +100,7 @@ template<typename Derived>
 class LatticeDocumentController : public ARA::PlugIn::DocumentController
 {
     friend class LatticeEditorView<Derived>;
+    friend class AraProcessor<Derived>;
 public:
     LatticeDocumentController(const ARA::PlugIn::PlugInEntry* entry,
                                const ARA::ARADocumentControllerHostInstance* instance) noexcept
@@ -101,13 +112,38 @@ public:
             addProcessor(p);
     }
 
+    // The host destroys the controller before it destroys the remaining plug-in instances in some
+    // hosts, and after them in others: either order must leave no pointer behind.
+    ~LatticeDocumentController() override
+    {
+        std::lock_guard<std::mutex> registry(araRegistryMutex());
+        std::lock_guard<std::mutex> lock(controllerMutex);
+        for (auto* p : processors)
+            p->clearDocumentController(this);
+        processors.clear();
+    }
+
+    // Called by an AraProcessor' destructor with the registry mutex held.
+    void removeProcessorLocked(AraProcessor<Derived>* p) noexcept
+    {
+        std::lock_guard<std::mutex> lock(controllerMutex);
+        processors.erase(std::remove(processors.begin(), processors.end(), p), processors.end());
+    }
+
     // Called by each processor instance after it successfully binds to this DC.
     // Delivers the full event backlog accumulated before this instance registered,
     // so that any UI opened later gets complete startup state.
     void addProcessor(AraProcessor<Derived>* p)
     {
+        {
+            std::lock_guard<std::mutex> registry(araRegistryMutex());
+            std::lock_guard<std::mutex> lock(controllerMutex);
+            if (std::find(processors.begin(), processors.end(), p) == processors.end())
+                processors.push_back(p);
+            // Under the same lock, so destruction cannot clear it in between.
+            p->setDocumentController(this);
+        }
         std::lock_guard<std::mutex> lock(controllerMutex);
-        processors.push_back(p);
         // Deliver the accumulated backlog to this new subscriber.
         for (const auto& ev : eventBacklog)
             p->dispatchAraEvent(ev);
@@ -916,7 +952,29 @@ public:
         webViewReady.store(true, std::memory_order_release);
     }
 
+public:
+    // Called by the document controller when this instance registers, and by its destructor.
+    void setDocumentController(detail::LatticeDocumentController<Derived>* controller) noexcept
+    {
+        documentController_.store(controller, std::memory_order_release);
+    }
+
+    void clearDocumentController(detail::LatticeDocumentController<Derived>* expected) noexcept
+    {
+        detail::LatticeDocumentController<Derived>* current = expected;
+        documentController_.compare_exchange_strong(current, nullptr, std::memory_order_acq_rel);
+    }
+
 protected:
+    // Without this the controller keeps a pointer to a freed instance and the next document-wide
+    // callback (endEditing on close, for one) calls through it.
+    ~AraProcessor() override
+    {
+        std::lock_guard<std::mutex> registry(detail::araRegistryMutex());
+        if (auto* controller = documentController_.exchange(nullptr))
+            controller->removeProcessorLocked(this);
+    }
+
     AraProcessor() : Processor()
     {
         getAraFactory = []() -> const void* {
@@ -946,6 +1004,7 @@ protected:
     ARA::PlugIn::PlugInExtension araExtension;
 
 private:
+    std::atomic<detail::LatticeDocumentController<Derived>*> documentController_{nullptr};
     std::mutex                 araQueueMutex;
     std::deque<nlohmann::json> araQueue;
     std::atomic<bool>          webViewReady{false};
