@@ -163,6 +163,9 @@ public:
 
     // Override to get notifed when webview is ready
     virtual void onWebViewIsReady(){};
+
+    // Override to get notified when the host closes the editor window.
+    virtual void onWebViewClosed(){};
     
     // ============= Channel Configuration =================
     lattice::ChannelConfig getChannelConfig() const { return channelConfig; }
