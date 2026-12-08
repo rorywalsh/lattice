@@ -1192,6 +1192,7 @@ bool LatticeClapPlugin::guiCreate(const char * /*api*/,
 }
 
 void LatticeClapPlugin::guiDestroy() noexcept {
+  processor.onWebViewClosed();
 #ifdef LATTICE_LINUX
 
   nlohmann::json message;
