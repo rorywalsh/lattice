@@ -259,10 +259,12 @@ bool LatticeClapPlugin::audioPortsInfo(
   // use unique buffers for input/output
   info->in_place_pair = CLAP_INVALID_ID;
 
+  // Cabbage currently processes float32 only. Do not advertise 64-bit support:
+  // hosts are then allowed to use data32, as Lattice's process path expects.
   if (index == 0)
-    info->flags = CLAP_AUDIO_PORT_IS_MAIN | CLAP_AUDIO_PORT_SUPPORTS_64BITS;
+    info->flags = CLAP_AUDIO_PORT_IS_MAIN;
   else
-    info->flags = CLAP_AUDIO_PORT_SUPPORTS_64BITS;
+    info->flags = 0;
 
   // Map channel count to the appropriate CLAP port type string
   if (info->channel_count == 1)       info->port_type = CLAP_PORT_MONO;
@@ -323,6 +325,68 @@ bool LatticeClapPlugin::audioPortsSetConfig(clap_id configId) noexcept
     return true;
 }
 
+bool LatticeClapPlugin::matchAudioPortsConfig(
+    const clap_audio_port_configuration_request_t *requests,
+    uint32_t requestCount, uint32_t *configIndex) const noexcept
+{
+    if (!requests || requestCount == 0 || !configIndex)
+        return false;
+
+    const auto &configs = processor.getChannelConfig().configs;
+    for (uint32_t index = 0; index < configs.size(); ++index)
+    {
+        const auto &config = configs[index];
+        size_t inputCount = 0;
+        size_t outputCount = 0;
+        for (uint32_t i = 0; i < requestCount; ++i)
+            (requests[i].is_input ? inputCount : outputCount)++;
+
+        if (config.inputBuses.size() != inputCount ||
+            config.outputBuses.size() != outputCount)
+            continue;
+
+        bool matches = true;
+        for (uint32_t i = 0; i < requestCount && matches; ++i)
+        {
+            const auto &request = requests[i];
+            const auto &buses = request.is_input ? config.inputBuses
+                                                 : config.outputBuses;
+            if (request.port_index >= buses.size() ||
+                buses[request.port_index].numChannels !=
+                    static_cast<int>(request.channel_count))
+                matches = false;
+        }
+
+        if (matches)
+        {
+            *configIndex = index;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool LatticeClapPlugin::configurableAudioPortsCanApplyConfiguration(
+    const clap_audio_port_configuration_request_t *requests,
+    uint32_t requestCount) const noexcept
+{
+    uint32_t configIndex = 0;
+    return matchAudioPortsConfig(requests, requestCount, &configIndex);
+}
+
+bool LatticeClapPlugin::configurableAudioPortsApplyConfiguration(
+    const clap_audio_port_configuration_request_t *requests,
+    uint32_t requestCount) noexcept
+{
+    uint32_t configIndex = 0;
+    if (!matchAudioPortsConfig(requests, requestCount, &configIndex))
+        return false;
+
+    const auto &config = processor.getChannelConfig().configs[configIndex];
+    processor.selectAudioPortsConfig(config.id);
+    return true;
+}
+
 bool LatticeClapPlugin::stateSave(const clap_ostream *ostream) noexcept {
   auto json = processor.savePluginState();
   auto res = ostream->write(ostream, json.dump().data(), json.dump().size());
@@ -339,17 +403,17 @@ bool LatticeClapPlugin::stateLoad(const clap_istream *istream) noexcept {
     size_t old_size = buffer.size();
     buffer.resize(old_size + chunkSize);
 
-    // Read the next chunk
+    // Read the next chunk. A short read does not mean EOF: hosts may hand us
+    // the state a few bytes at a time, so keep reading until read() returns 0.
     int64_t bytes_read =
         istream->read(istream, buffer.data() + old_size, chunkSize);
 
     if (bytes_read < 0)
       return false; // Error reading from the stream
 
-    // Resize the buffer to the number of bytes read
     buffer.resize(old_size + bytes_read);
 
-    if (bytes_read < chunkSize)
+    if (bytes_read == 0)
       break;
   }
 
@@ -469,8 +533,19 @@ uint32_t LatticeClapPlugin::paramsCount() const noexcept {
   return static_cast<uint32_t>(processor.getParameters().size());
 }
 
+void LatticeClapPlugin::reserveChannelBuffers(uint32_t maxFrameCount) {
+  const auto io = processor.getChannelConfig();
+  inputChannelPointers.reserve(
+      static_cast<size_t>(io.getTotalNumInputChannels()));
+  outputChannelPointers.reserve(
+      static_cast<size_t>(io.getTotalNumOutputChannels()));
+  silentInputScratch.assign(maxFrameCount, 0.0f);
+  silentOutputScratch.assign(maxFrameCount, 0.0f);
+}
+
 bool LatticeClapPlugin::activate(double sampleRate, uint32_t minFrameCount,
                                  uint32_t maxFrameCount) noexcept {
+  reserveChannelBuffers(maxFrameCount);
   processor.prepareToPlay(sampleRate, minFrameCount, maxFrameCount);
   return true;
 }
@@ -514,8 +589,6 @@ LatticeClapPlugin::process(const clap_process *process) noexcept {
   if (process->audio_outputs_count <= 0)
     return CLAP_PROCESS_CONTINUE;
 
-  float **outputs = process->audio_outputs[0].data32;
-
   std::size_t blockSize = process->frames_count;
 
   // Update transport info from host
@@ -557,14 +630,46 @@ LatticeClapPlugin::process(const clap_process *process) noexcept {
     processor.setTransportInfo(transport);
   }
 
-  // If there are inputs...
-  if (process->audio_inputs && process->audio_inputs_count > 0) {
-    float **inputs = process->audio_inputs[0].data32;
+  // Flatten every audio port into one contiguous array. The processor needs
+  // to see the host's real channel counts: a host may supply fewer channels
+  // than the CSD declares, or multiple buses (for example 2+2).
+  if (silentInputScratch.size() < blockSize)
+    silentInputScratch.resize(blockSize, 0.0f);
+  if (silentOutputScratch.size() < blockSize)
+    silentOutputScratch.resize(blockSize, 0.0f);
 
-    processor.process(inputs, outputs, blockSize);
-  } else {
-    processor.process(nullptr, outputs, blockSize);
+  inputChannelPointers.clear();
+  outputChannelPointers.clear();
+
+  uint32_t numInputs = 0;
+  if (process->audio_inputs) {
+    for (uint32_t port = 0; port < process->audio_inputs_count; ++port) {
+      const auto &bus = process->audio_inputs[port];
+      for (uint32_t channel = 0; channel < bus.channel_count; ++channel) {
+        float *data = bus.data32 ? bus.data32[channel] : nullptr;
+        inputChannelPointers.push_back(data ? data : silentInputScratch.data());
+        ++numInputs;
+      }
+    }
   }
+
+  uint32_t numOutputs = 0;
+  if (process->audio_outputs) {
+    for (uint32_t port = 0; port < process->audio_outputs_count; ++port) {
+      const auto &bus = process->audio_outputs[port];
+      for (uint32_t channel = 0; channel < bus.channel_count; ++channel) {
+        float *data = bus.data32 ? bus.data32[channel] : nullptr;
+        outputChannelPointers.push_back(data ? data : silentOutputScratch.data());
+        ++numOutputs;
+      }
+    }
+  }
+
+  processor.processWithChannelCounts(
+      inputChannelPointers.empty() ? nullptr : inputChannelPointers.data(),
+      numInputs,
+      outputChannelPointers.empty() ? nullptr : outputChannelPointers.data(),
+      numOutputs, blockSize);
 
   // Handle parameter changes
   auto event = process->in_events;
