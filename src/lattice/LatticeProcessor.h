@@ -96,7 +96,19 @@ public:
     virtual ~Processor() = default;
     
     // ============= Audio Processing Methods =============
+    // Legacy entry point used by the standalone app and tests. Plugin wrappers
+    // call the count-aware overload below with the channels the host actually
+    // supplied, which may be fewer than the instrument's configured channels.
     virtual void process(float** inputs, float** outputs, std::size_t blockSize) = 0;
+
+    virtual void processWithChannelCounts(float** inputs, uint32_t numInputs,
+                                          float** outputs, uint32_t numOutputs,
+                                          std::size_t blockSize) {
+        (void)numInputs;
+        (void)numOutputs;
+        process(inputs, outputs, blockSize);
+    }
+
     virtual void prepareToPlay(double sampleRate, uint32_t minFrameCount, uint32_t maxFrameCount) = 0;
     
    

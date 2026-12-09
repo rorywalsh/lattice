@@ -76,6 +76,16 @@ public:
   bool audioPortsGetConfig(uint32_t index, clap_audio_ports_config *config) const noexcept override;
   bool audioPortsSetConfig(clap_id configId) noexcept override;
 
+  // configurable-audio-ports: lets AU/VST3 wrappers probe and select one of the
+  // named configurations registered from channelConfig.
+  bool implementsConfigurableAudioPorts() const noexcept override { return true; }
+  bool configurableAudioPortsCanApplyConfiguration(
+      const clap_audio_port_configuration_request_t *requests,
+      uint32_t requestCount) const noexcept override;
+  bool configurableAudioPortsApplyConfiguration(
+      const clap_audio_port_configuration_request_t *requests,
+      uint32_t requestCount) noexcept override;
+
   bool paramsValue(clap_id paramId, double *value) noexcept override;
   bool paramsValueToText(clap_id paramId, double value, char *display,
                          uint32_t size) noexcept override;
@@ -138,6 +148,19 @@ public:
 
 private:
   lattice::Processor &processor; // reference to processor
+
+  // Reused per-block port flattening. Reserved in prepareToPlay so the audio
+  // thread does not allocate during normal operation.
+  std::vector<float *> inputChannelPointers;
+  std::vector<float *> outputChannelPointers;
+  std::vector<float> silentInputScratch;
+  std::vector<float> silentOutputScratch;
+
+  void reserveChannelBuffers(uint32_t maxFrameCount);
+  bool matchAudioPortsConfig(
+      const clap_audio_port_configuration_request_t *requests,
+      uint32_t requestCount, uint32_t *configIndex) const noexcept;
+
   clap_id timerId = CLAP_INVALID_ID;
   bool usingHostTimer = false; // Track if CLAP timer extension is active
   bool usingCallbackFallback =

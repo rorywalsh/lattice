@@ -12,8 +12,9 @@ FetchContent_Declare(
 FetchContent_Declare(
     clap-wrapper
     GIT_REPOSITORY https://github.com/free-audio/clap-wrapper
-    # Pinned to commit as of 2026-02-03 to avoid upstream breakage
-    GIT_TAG 62bf4f193d8dac354a946c1e0cffda9174317042
+    # v0.18.0: AU bus-format fixes, VST3 multi-channel speaker layouts and
+    # upstream MIDI output support.
+    GIT_TAG c3a2531a5e66572b4246fc64271e2103d0de37bb
     FIND_PACKAGE_ARGS NAMES clap-wrapper
 )
 
