@@ -259,10 +259,12 @@ bool LatticeClapPlugin::audioPortsInfo(
   // use unique buffers for input/output
   info->in_place_pair = CLAP_INVALID_ID;
 
+  // Cabbage currently processes float32 only. Do not advertise 64-bit support:
+  // hosts are then allowed to use data32, as Lattice's process path expects.
   if (index == 0)
-    info->flags = CLAP_AUDIO_PORT_IS_MAIN | CLAP_AUDIO_PORT_SUPPORTS_64BITS;
+    info->flags = CLAP_AUDIO_PORT_IS_MAIN;
   else
-    info->flags = CLAP_AUDIO_PORT_SUPPORTS_64BITS;
+    info->flags = 0;
 
   // Map channel count to the appropriate CLAP port type string
   if (info->channel_count == 1)       info->port_type = CLAP_PORT_MONO;
@@ -401,17 +403,17 @@ bool LatticeClapPlugin::stateLoad(const clap_istream *istream) noexcept {
     size_t old_size = buffer.size();
     buffer.resize(old_size + chunkSize);
 
-    // Read the next chunk
+    // Read the next chunk. A short read does not mean EOF: hosts may hand us
+    // the state a few bytes at a time, so keep reading until read() returns 0.
     int64_t bytes_read =
         istream->read(istream, buffer.data() + old_size, chunkSize);
 
     if (bytes_read < 0)
       return false; // Error reading from the stream
 
-    // Resize the buffer to the number of bytes read
     buffer.resize(old_size + bytes_read);
 
-    if (bytes_read < chunkSize)
+    if (bytes_read == 0)
       break;
   }
 
