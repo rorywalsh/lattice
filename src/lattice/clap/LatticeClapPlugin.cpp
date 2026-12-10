@@ -293,7 +293,8 @@ uint32_t LatticeClapPlugin::audioPortsConfigCount() const noexcept
 bool LatticeClapPlugin::audioPortsGetConfig(uint32_t index,
                                              clap_audio_ports_config *config) const noexcept
 {
-    const auto& configs = processor.getChannelConfig().configs;
+    const auto channelConfig = processor.getChannelConfig();
+    const auto& configs = channelConfig.configs;
     if (index >= configs.size()) return false;
     const auto& cfg = configs[index];
 
@@ -332,7 +333,8 @@ bool LatticeClapPlugin::matchAudioPortsConfig(
     if (!requests || requestCount == 0 || !configIndex)
         return false;
 
-    const auto &configs = processor.getChannelConfig().configs;
+    const auto channelConfig = processor.getChannelConfig();
+    const auto &configs = channelConfig.configs;
     for (uint32_t index = 0; index < configs.size(); ++index)
     {
         const auto &config = configs[index];
@@ -382,7 +384,8 @@ bool LatticeClapPlugin::configurableAudioPortsApplyConfiguration(
     if (!matchAudioPortsConfig(requests, requestCount, &configIndex))
         return false;
 
-    const auto &config = processor.getChannelConfig().configs[configIndex];
+    const auto channelConfig = processor.getChannelConfig();
+    const auto &config = channelConfig.configs[configIndex];
     processor.selectAudioPortsConfig(config.id);
     return true;
 }
