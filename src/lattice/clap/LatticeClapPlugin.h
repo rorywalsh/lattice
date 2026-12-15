@@ -212,8 +212,26 @@ private:
   void stopTimer();
   void processWebviewMessages();
 
+  // Counts callbacks/producers that are currently touching the plugin's queues or webview, so
+  // the destructor can wait for only those that are genuinely in flight instead of sleeping.
+  class InFlightGuard
+  {
+  public:
+    explicit InFlightGuard(std::atomic<std::uint32_t> &count) noexcept : count_(count)
+    {
+      count_.fetch_add(1, std::memory_order_acq_rel);
+    }
+    ~InFlightGuard() { count_.fetch_sub(1, std::memory_order_release); }
+    InFlightGuard(const InFlightGuard &) = delete;
+    InFlightGuard &operator=(const InFlightGuard &) = delete;
+
+  private:
+    std::atomic<std::uint32_t> &count_;
+  };
+
   moodycamel::ReaderWriterQueue<std::string> webviewMessageQueue;
   std::atomic<bool> isShuttingDown{false};
+  std::atomic<std::uint32_t> inFlight{0};
 
   // Keyboard handling
   // By default false - keys pass through to DAW via sendKeyEventToHost JS

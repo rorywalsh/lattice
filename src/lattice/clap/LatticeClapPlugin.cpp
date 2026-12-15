@@ -104,6 +104,7 @@ LatticeClapPlugin::LatticeClapPlugin(const clap_host *host,
   auto functionName = processor.getWebViewSendFunctionName();
   processor.sendWebViewMessage = [this,
                                   functionName](const nlohmann::json &message) {
+    InFlightGuard guard(inFlight);
     // Don't enqueue if we're shutting down to prevent race condition
     if (isShuttingDown.load(std::memory_order_acquire)) {
       return;
@@ -126,6 +127,7 @@ LatticeClapPlugin::LatticeClapPlugin(const clap_host *host,
   };
 
   processor.setWebViewHtml = [this](const std::string &html) {
+    InFlightGuard guard(inFlight);
     // Don't access webview if we're shutting down to prevent race condition
     if (isShuttingDown.load(std::memory_order_acquire)) {
       return;
@@ -142,6 +144,7 @@ LatticeClapPlugin::LatticeClapPlugin(const clap_host *host,
   };
 
   processor.addParameterChange = [this](lattice::ParameterChange param) {
+    InFlightGuard guard(inFlight);
     // Don't enqueue if we're shutting down to prevent race condition
     if (!isShuttingDown.load(std::memory_order_acquire)) {
       parameterChanges.enqueue(param);
@@ -149,6 +152,7 @@ LatticeClapPlugin::LatticeClapPlugin(const clap_host *host,
   };
 
   processor.addOutputNoteEvent = [this](lattice::OutputNoteEvent noteEvent) {
+    InFlightGuard guard(inFlight);
     // Don't enqueue if we're shutting down to prevent race condition
     if (!isShuttingDown.load(std::memory_order_acquire)) {
       outputNoteEvents.enqueue(noteEvent);
@@ -156,6 +160,7 @@ LatticeClapPlugin::LatticeClapPlugin(const clap_host *host,
   };
 
   processor.addRawMidiEvent = [this](lattice::RawMidiEvent midiEvent) {
+    InFlightGuard guard(inFlight);
     // Don't enqueue if we're shutting down to prevent race condition
     if (!isShuttingDown.load(std::memory_order_acquire)) {
       rawMidiEvents.enqueue(midiEvent);
@@ -195,13 +200,12 @@ LatticeClapPlugin::LatticeClapPlugin(const clap_host *host,
 }
 
 LatticeClapPlugin::~LatticeClapPlugin() {
-  // Set shutdown flag to prevent queue access from audio thread
+  // Set the shutdown flag so no new callbacks touch the queues or webview, then wait only for
+  // those that are already in flight (instead of sleeping for a fixed 200 ms on every instance).
   isShuttingDown.store(true, std::memory_order_release);
-
-  // Give audio thread time to see the flag and exit any queue operations
-  // Increased delay to ensure audio thread has exited any in-progress
-  // operations
-  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  while (inFlight.load(std::memory_order_acquire) != 0) {
+    std::this_thread::yield();
+  }
 
   // Drain any remaining items from queues to prevent assertion on destruction
   lattice::ParameterChange paramDummy;
@@ -511,6 +515,11 @@ LatticeClapPlugin::bindToAraDocumentController(
 
 clap_process_status
 LatticeClapPlugin::process(const clap_process *process) noexcept {
+  if (isShuttingDown.load(std::memory_order_acquire))
+    return CLAP_PROCESS_CONTINUE;
+  InFlightGuard guard(inFlight);
+  if (isShuttingDown.load(std::memory_order_acquire))
+    return CLAP_PROCESS_CONTINUE;
   if (process->audio_outputs_count <= 0)
     return CLAP_PROCESS_CONTINUE;
 
