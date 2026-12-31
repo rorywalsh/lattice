@@ -3,6 +3,7 @@
 #include "../LatticeStructs.h"
 #include "../LatticeUtils.h"
 #include <deque>
+#include <memory>
 
 #include "choc/platform/choc_DisableAllWarnings.h"
 #include <clap/ext/gui.h>
@@ -44,6 +45,9 @@ class LatticeClapPlugin
 
 public:
   LatticeClapPlugin(const clap_host *host, lattice::Processor &processor);
+  // Owning constructor: the plugin deletes the processor in its destructor.
+  LatticeClapPlugin(const clap_host *host,
+                    std::unique_ptr<lattice::Processor> processor);
   ~LatticeClapPlugin() override;
 
   bool audioPortsInfo(uint32_t index, bool isInput,
@@ -148,6 +152,7 @@ public:
 
 private:
   lattice::Processor &processor; // reference to processor
+  std::unique_ptr<lattice::Processor> ownedProcessor; // set by owning constructor
 
   // Reused per-block port flattening. Reserved in prepareToPlay so the audio
   // thread does not allocate during normal operation.

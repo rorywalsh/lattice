@@ -199,6 +199,12 @@ LatticeClapPlugin::LatticeClapPlugin(const clap_host *host,
 #endif
 }
 
+LatticeClapPlugin::LatticeClapPlugin(
+    const clap_host *host, std::unique_ptr<lattice::Processor> processorOwner)
+    : LatticeClapPlugin(host, *processorOwner) {
+  ownedProcessor = std::move(processorOwner);
+}
+
 LatticeClapPlugin::~LatticeClapPlugin() {
   // Set the shutdown flag so no new callbacks touch the queues or webview, then wait only for
   // those that are already in flight (instead of sleeping for a fixed 200 ms on every instance).
@@ -225,6 +231,25 @@ LatticeClapPlugin::~LatticeClapPlugin() {
   // Terminate the webview process
   unlink(std::string(webviewProcessPath).c_str());
 #endif
+
+  // Detach callbacks before an owned processor is destroyed so its idle
+  // thread/engine teardown cannot call back into this plugin.
+  if (ownedProcessor) {
+    processor.sendWebViewMessage = [](nlohmann::json) {};
+    processor.setWebViewHtml = [](std::string) {};
+    processor.addParameterChange = [](lattice::ParameterChange) {};
+    processor.addOutputNoteEvent = [](lattice::OutputNoteEvent) {};
+    processor.addRawMidiEvent = [](lattice::RawMidiEvent) {};
+    processor.requestGuiResize = [](uint32_t, uint32_t) { return false; };
+    processor.applyGuiResize = [](uint32_t, uint32_t) {};
+    processor.araCallback = [](const ARA::PlugIn::DocumentController*,
+                               const nlohmann::json&) {};
+    processor.enqueueAraAnalysisJob = [](const lattice::AraAnalysisJob&) {};
+    processor.publishAraAnalysisResult = [](const lattice::AraAnalysisResult&) {};
+    processor.getAraFactory = []() { return static_cast<const void*>(nullptr); };
+    processor.bindToAraDocumentController =
+        [](void*, uint32_t, uint32_t) { return static_cast<const void*>(nullptr); };
+  }
 }
 
 uint32_t LatticeClapPlugin::audioPortsCount(bool isInput) const noexcept {
